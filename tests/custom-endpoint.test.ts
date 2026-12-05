@@ -127,6 +127,44 @@ describe("sanitizeUserSettings / sanitizeCustomModelOverrides — pins", () => {
 	});
 });
 
+// ─── thinking metadata: the read side ───────────────────────────────────────
+describe("sanitizeUserSettings — per-model thinking metadata", () => {
+	it("keeps a well-formed map on a discovered model and on a pin", () => {
+		const out = sanitizeUserSettings({
+			customProvider: {
+				baseUrl: "https://h/v1",
+				models: [{ id: "a", reasoning: true, thinkingLevelMap: { xhigh: "xhigh", max: "max", high: null } }],
+				overrides: { a: { thinkingLevelMap: { max: "max-effort" } } },
+			},
+		});
+		assert.deepEqual(out?.customProvider?.models, [
+			{ id: "a", reasoning: true, thinkingLevelMap: { high: null, xhigh: "xhigh", max: "max" } },
+		]);
+		assert.deepEqual(out?.customProvider?.overrides?.a, { thinkingLevelMap: { max: "max-effort" } });
+	});
+	it("drops unknown level keys and unusable values, never the whole map", () => {
+		const out = sanitizeUserSettings({
+			customProvider: {
+				baseUrl: "https://h/v1",
+				models: [{ id: "a", thinkingLevelMap: { max: "  max  ", turbo: "turbo", off: "", low: 3, minimal: null } }],
+			},
+		});
+		const map = out?.customProvider?.models?.[0]?.thinkingLevelMap;
+		assert.deepEqual(map, { minimal: null, max: "max" }, "only the seven known levels with a wire value or null survive");
+	});
+	it("drops a map that carries no usable entry at all", () => {
+		const out = sanitizeUserSettings({
+			customProvider: {
+				baseUrl: "https://h/v1",
+				models: [{ id: "a", thinkingLevelMap: { turbo: "turbo" } }],
+				overrides: { a: { thinkingLevelMap: "nope" } },
+			},
+		});
+		assert.equal(out?.customProvider?.models?.[0]?.thinkingLevelMap, undefined);
+		assert.equal(out?.customProvider?.overrides?.a, undefined);
+	});
+});
+
 // ─── pins: the strict write side (PATCH) ──────────────────────────────────
 describe("parseCustomModelOverridesBody — the strict write side", () => {
 	it("accepts whole counts at or above the floor and the tri-state reasoning pin", () => {
@@ -143,6 +181,27 @@ describe("parseCustomModelOverridesBody — the strict write side", () => {
 			b: { maxTokens: 8192 },
 			c: {},
 		});
+	});
+	it("accepts a thinking map and drops unknown level keys", () => {
+		const r = parseCustomModelOverridesBody({
+			overrides: { a: { thinkingLevelMap: { xhigh: "xhigh", max: " max ", turbo: "turbo" } } },
+		});
+		assert.ok(r.ok);
+		assert.deepEqual(r.settings.a, { thinkingLevelMap: { xhigh: "xhigh", max: "max" } });
+	});
+	it("accepts null (the level is explicitly unsupported) and an all-unknown map as no map", () => {
+		const r = parseCustomModelOverridesBody({
+			overrides: { a: { thinkingLevelMap: { max: null } }, b: { thinkingLevelMap: { turbo: "turbo" } } },
+		});
+		assert.ok(r.ok);
+		assert.deepEqual(r.settings.a, { thinkingLevelMap: { max: null } });
+		assert.deepEqual(r.settings.b, {});
+	});
+	it("rejects a non-object map and a value that is neither a wire alias nor null", () => {
+		for (const thinkingLevelMap of ["nope", ["max"], { max: 3 }, { max: "" }, { max: true }]) {
+			const r = parseCustomModelOverridesBody({ overrides: { a: { thinkingLevelMap } } });
+			assert.equal(r.ok, false, JSON.stringify(thinkingLevelMap));
+		}
 	});
 	it("rejects a count under the floor, naming the floor", () => {
 		const r = parseCustomModelOverridesBody({ overrides: { a: { context: CUSTOM_MODEL_PIN_FLOOR - 1 } } });
@@ -278,6 +337,39 @@ describe("buildOpenAiCompatibleProvider / syncCustomProvider", () => {
 		assert.deepEqual(getSupportedThinkingLevels(thinker!), ["off", "minimal", "low", "medium", "high"]);
 		assert.equal(plain!.reasoning, false);
 		assert.deepEqual(getSupportedThinkingLevels(plain!), ["off"]);
+	});
+
+	it("uses the endpoint's thinking map: xhigh/max on, and null kills a level", () => {
+		const provider = buildOpenAiCompatibleProvider({
+			baseUrl: "http://h/v1",
+			models: [
+				{ id: "extended", reasoning: true, thinkingLevelMap: { xhigh: "xhigh", max: "max" } },
+				{ id: "aliased", reasoning: true, thinkingLevelMap: { high: "high-effort", medium: null } },
+			],
+		});
+		const [extended, aliased] = provider.getModels();
+		assert.deepEqual(getSupportedThinkingLevels(extended!), ["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
+		assert.equal(extended!.thinkingLevelMap?.max, "max");
+		assert.deepEqual(getSupportedThinkingLevels(aliased!), ["off", "minimal", "low", "high"], "medium is explicitly nulled; an unmapped xhigh/max stays off");
+		assert.equal(aliased!.thinkingLevelMap?.high, "high-effort", "the alias is what goes on the wire");
+	});
+
+	it("precedence: the user's thinking map beats the endpoint's, which beats none", () => {
+		const provider = buildOpenAiCompatibleProvider({
+			baseUrl: "http://h/v1",
+			models: [{ id: "discovered", reasoning: true, thinkingLevelMap: { xhigh: "xhigh" } }, { id: "bare", reasoning: true }],
+			overrides: { bare: { thinkingLevelMap: { max: "max" } }, discovered: { thinkingLevelMap: { max: "max" } } },
+		});
+		const [discovered, bare] = provider.getModels();
+		assert.deepEqual(discovered!.thinkingLevelMap, { max: "max" }, "the pin replaces the discovered map whole");
+		assert.deepEqual(bare!.thinkingLevelMap, { max: "max" }, "an endpoint that publishes nothing gets a pin map");
+		assert.deepEqual(getSupportedThinkingLevels(bare!), ["off", "minimal", "low", "medium", "high", "max"]);
+	});
+
+	it("emits no thinkingLevelMap at all when neither the pin nor the endpoint declares one", () => {
+		const provider = buildOpenAiCompatibleProvider({ baseUrl: "http://h/v1", models: [{ id: "silent", reasoning: true }] });
+		const [silent] = provider.getModels();
+		assert.equal("thinkingLevelMap" in silent!, false, "absent, not an empty object — pi-ai reads presence as a capability claim");
 	});
 
 	it("registers the native provider in the shared collection", () => {
@@ -427,6 +519,75 @@ describe("discoverModels", () => {
 		assert.equal(byId["llamacpp"]!.context, 65536);
 		assert.equal(byId["train-only"]!.context, undefined, "the training maximum is not what the server accepts");
 		assert.equal(byId["top-level-wins"]!.context, 32768);
+	});
+	it("detects a thinking map from the exact pi-ai shape, either spelling", async () => {
+		stubFetch(() => ({
+			status: 200,
+			body: {
+				data: [
+					{ id: "camel", thinkingLevelMap: { xhigh: "xhigh", max: "max" } },
+					{ id: "snake", thinking_level_map: { high: "high-effort", medium: null } },
+					{ id: "nested", capabilities: { thinkingLevelMap: { max: "max-effort" } } },
+					{ id: "architecture", architecture: { thinking_level_map: { xhigh: "xhigh" } } },
+				],
+			},
+		}));
+		const r = await discoverModels("http://h/v1");
+		assert.ok(r.ok);
+		assert.deepEqual(r.models, [
+			{ id: "architecture", thinkingLevelMap: { xhigh: "xhigh" } },
+			{ id: "camel", thinkingLevelMap: { max: "max", xhigh: "xhigh" } },
+			{ id: "nested", thinkingLevelMap: { max: "max-effort" } },
+			{ id: "snake", thinkingLevelMap: { high: "high-effort", medium: null } },
+		]);
+	});
+	it("builds identity entries from a published level list, camel or snake case, flat or nested", async () => {
+		stubFetch(() => ({
+			status: 200,
+			body: {
+				data: [
+					{ id: "supported", supportedLevels: ["low", "medium", "high", "xhigh", "max"] },
+					{ id: "supported-snake", supported_levels: "medium,high,max" },
+					{ id: "efforts", reasoning_effort: ["low", "high"] },
+					{ id: "efforts-list", supported_reasoning_efforts: ["MINIMAL", "x-high"] },
+					{ id: "nested", capabilities: { supportedLevels: ["high", "max"] } },
+					{ id: "levels", thinkingLevels: ["off", "high"] },
+				],
+			},
+		}));
+		const r = await discoverModels("http://h/v1");
+		assert.ok(r.ok);
+		assert.deepEqual(r.models, [
+			{ id: "efforts", thinkingLevelMap: { high: "high", low: "low" } },
+			{ id: "efforts-list", thinkingLevelMap: { minimal: "minimal", xhigh: "xhigh" } },
+			{ id: "levels", thinkingLevelMap: { off: "off", high: "high" } },
+			{ id: "nested", thinkingLevelMap: { high: "high", max: "max" } },
+			{ id: "supported", thinkingLevelMap: { high: "high", low: "low", max: "max", medium: "medium", xhigh: "xhigh" } },
+			{ id: "supported-snake", thinkingLevelMap: { high: "high", max: "max", medium: "medium" } },
+		]);
+	});
+	it("never infers a thinking map from a model id or name, and drops unusable claims", async () => {
+		stubFetch(() => ({
+			status: 200,
+			body: {
+				data: [
+					{ id: "deepseek-r1-max-thinking" },
+					{ id: "junk-map", thinkingLevelMap: { turbo: "turbo", max: "" } },
+					{ id: "junk-list", supportedLevels: ["fast", "smart"] },
+					{ id: "wrong-type", supportedLevels: 7 },
+					{ id: "name", name: "Something Max" },
+				],
+			},
+		}));
+		const r = await discoverModels("http://h/v1");
+		assert.ok(r.ok);
+		assert.deepEqual(r.models, [
+			{ id: "deepseek-r1-max-thinking" },
+			{ id: "junk-list" },
+			{ id: "junk-map" },
+			{ id: "name" },
+			{ id: "wrong-type" },
+		]);
 	});
 	it("detects reasoning from endpoint metadata only — never from the model name", async () => {
 		stubFetch(() => ({

@@ -234,9 +234,14 @@ export const CUSTOM_MODEL_DEFAULT_MAX_TOKENS = 4096;
 /** Custom budgets accept every positive integer, including small output caps. */
 export const CUSTOM_MODEL_PIN_FLOOR = 1;
 
-/** One discovered custom model. `image`/`reasoning`/`context`/`maxTokens` are
- *  detected from the endpoint's /models metadata; anything it omits falls back
- *  to a default. */
+/** One thinking level's wire value: absent = no declaration, `null` = the
+ *  level is explicitly unsupported, a string = the value to send in
+ *  reasoning_effort. The shape pi-ai's Model expects. */
+export type ThinkingLevelMap = Partial<Record<ThinkingLevel, string | null>>;
+
+/** One discovered custom model. `image`/`reasoning`/`thinkingLevelMap`/
+ *  `context`/`maxTokens` are detected from the endpoint's /models metadata;
+ *  anything it omits falls back to a default. */
 export interface CustomModel {
 	id: string;
 	/** Accepts image input (Vision-capable). Default false (text-only). */
@@ -244,6 +249,9 @@ export interface CustomModel {
 	/** Accepts a reasoning effort (thinking). Default false → the only
 	 *  thinking level is "off", exactly like a non-reasoning built-in. */
 	reasoning?: boolean;
+	/** The levels the endpoint declares, aliases included. Absent → pi-ai's
+	 *  five base levels (xhigh/max need an entry here or in the user's pin). */
+	thinkingLevelMap?: ThinkingLevelMap;
 	/** Context window in tokens, from the endpoint. Absent → the default. */
 	context?: number;
 	/** Max output tokens, from the endpoint. Absent → the default. */
@@ -254,11 +262,14 @@ export interface CustomModel {
  *  (owner ruling — explicit user intent wins; a local server's number is
  *  often wrong or absent). Absent field = no pin. `reasoning` is tri-state:
  *  true declares reasoning support, false removes that declaration, absent
- *  uses discovery. This is NOT a backend execution/disable switch. */
+ *  uses discovery. `thinkingLevelMap` replaces the endpoint's map whole —
+ *  the only way an endpoint that publishes nothing gets xhigh/max. This is
+ *  NOT a backend execution/disable switch. */
 export interface CustomModelOverride {
 	context?: number;
 	maxTokens?: number;
 	reasoning?: boolean;
+	thinkingLevelMap?: ThinkingLevelMap;
 }
 
 /** The single custom endpoint's stored config (delta section). */
@@ -648,7 +659,10 @@ function sanitizeGeneral(raw: Record<string, unknown>): GeneralSettings {
 	return out;
 }
 
-const THINKING_LEVELS: readonly ThinkingLevel[] = [
+/** Every level pi-ai knows, in ascending effort order. The runtime list the
+ *  sanitizers and the custom endpoint share; the catalog carries the
+ *  per-model SUBSET. */
+export const THINKING_LEVELS = [
 	"off",
 	"minimal",
 	"low",
@@ -656,7 +670,7 @@ const THINKING_LEVELS: readonly ThinkingLevel[] = [
 	"high",
 	"xhigh",
 	"max",
-];
+] as const satisfies readonly ThinkingLevel[];
 
 function sanitizeRoleOverride(raw: unknown): RoleModelOverride | undefined {
 	if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return undefined;
@@ -702,6 +716,30 @@ function positiveInt(value: unknown): number | undefined {
 	return typeof value === "number" && Number.isInteger(value) && value > 0 ? value : undefined;
 }
 
+/** A usable thinking-map value: explicit `null` (the level is unsupported) or
+ *  a non-blank wire alias. Anything else (wrong type, blank, control chars) is
+ *  not a declaration and drops. */
+export function isThinkingWireValue(value: unknown): value is string | null {
+	if (value === null) return true;
+	return typeof value === "string" && value.trim().length > 0 && !/[\x00-\x1f\x7f]/.test(value);
+}
+
+/** A published or pinned thinking map: only the seven known levels. A level
+ *  absent from the result keeps pi-ai's default (the base levels are offered
+ *  unless explicitly nulled; xhigh/max only when present). Unknown keys drop;
+ *  an all-dropped map resolves absent. */
+export function sanitizeThinkingLevelMap(raw: unknown): ThinkingLevelMap | undefined {
+	if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+	const rec = raw as Record<string, unknown>;
+	const out: ThinkingLevelMap = {};
+	for (const level of THINKING_LEVELS) {
+		const value = rec[level];
+		if (!isThinkingWireValue(value)) continue;
+		out[level] = typeof value === "string" ? value.trim() : null;
+	}
+	return Object.keys(out).length ? out : undefined;
+}
+
 /** One pin, clamped up to the floor (clamp-never-reject on read). */
 function sanitizeCustomModelOverride(raw: unknown): CustomModelOverride | undefined {
 	if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return undefined;
@@ -712,6 +750,8 @@ function sanitizeCustomModelOverride(raw: unknown): CustomModelOverride | undefi
 	const maxTokens = positiveInt(rec.maxTokens);
 	if (maxTokens) out.maxTokens = Math.max(CUSTOM_MODEL_PIN_FLOOR, maxTokens);
 	if (typeof rec.reasoning === "boolean") out.reasoning = rec.reasoning;
+	const thinkingLevelMap = sanitizeThinkingLevelMap(rec.thinkingLevelMap);
+	if (thinkingLevelMap) out.thinkingLevelMap = thinkingLevelMap;
 	return Object.keys(out).length ? out : undefined;
 }
 
@@ -756,6 +796,8 @@ function sanitizeCustomProvider(raw: Record<string, unknown>): CustomProviderSet
 			const model: CustomModel = { id };
 			if (rec.image === true) model.image = true;
 			if (rec.reasoning === true) model.reasoning = true;
+			const thinkingLevelMap = sanitizeThinkingLevelMap(rec.thinkingLevelMap);
+			if (thinkingLevelMap) model.thinkingLevelMap = thinkingLevelMap;
 			const context = positiveInt(rec.context);
 			if (context) model.context = context;
 			const maxTokens = positiveInt(rec.maxTokens);

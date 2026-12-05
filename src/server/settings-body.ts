@@ -28,8 +28,9 @@ import type {
 	ModelsSettings,
 	ModelSlot,
 	RoleModelOverride,
+	ThinkingLevelMap,
 } from "../core/settings.ts";
-import { BACKGROUND_MODEL_ROLES, CACHE_RETENTIONS, COMPACTION_THRESHOLD_FLOOR, CUSTOM_MODEL_PIN_FLOOR, DISCLOSURE_KINDS, EXTRACTION_CHUNK_TOKENS_FLOOR, isTranscriptMaxWidth, MODEL_SLOTS, TRANSCRIPT_WIDTH_MAX_REM, TRANSCRIPT_WIDTH_MIN_REM } from "../core/settings.ts";
+import { BACKGROUND_MODEL_ROLES, CACHE_RETENTIONS, COMPACTION_THRESHOLD_FLOOR, CUSTOM_MODEL_PIN_FLOOR, DISCLOSURE_KINDS, EXTRACTION_CHUNK_TOKENS_FLOOR, isThinkingWireValue, isTranscriptMaxWidth, MODEL_SLOTS, THINKING_LEVELS, TRANSCRIPT_WIDTH_MAX_REM, TRANSCRIPT_WIDTH_MIN_REM } from "../core/settings.ts";
 import { WRITABLE_TOOL_KEYS } from "../core/pending.ts";
 import { isSearchEngineId, SEARCH_ENGINES } from "../core/search.ts";
 import { isDictationEngine, isDictationLanguage } from "../core/dictation.ts";
@@ -496,14 +497,17 @@ export function parseDictationSettingsBody(body: unknown): SettingsBodyResult<Di
  *  whole desired map, replace-whole like every section. Strict write side — a
  *  token count must be a whole number at or above the floor (the read side
  *  clamps, this rejects — the compaction discipline). `reasoning` is the
- *  tri-state capability pin, not a backend execution toggle. */
+ *  tri-state capability pin, not a backend execution toggle.
+ *  `thinkingLevelMap` is replace-whole too: unknown level keys drop (a client
+ *  must not park arbitrary reasoning_effort keys in the record), but a KNOWN
+ *  level carrying a non-string/non-null value rejects. */
 export function parseCustomModelOverridesBody(
 	body: unknown,
 ): SettingsBodyResult<Record<string, CustomModelOverride>> {
 	const raw = asRecord(body);
 	if (!raw) return { ok: false, error: "Invalid JSON body" };
 	const map = asRecord(raw.overrides);
-	if (!map) return { ok: false, error: "overrides must be a { modelId: { context?, maxTokens?, reasoning? } } map" };
+	if (!map) return { ok: false, error: "overrides must be a { modelId: { context?, maxTokens?, reasoning?, thinkingLevelMap? } } map" };
 	const out: Record<string, CustomModelOverride> = {};
 	for (const [key, value] of Object.entries(map)) {
 		const id = key.trim();
@@ -525,6 +529,20 @@ export function parseCustomModelOverridesBody(
 		if (entry.reasoning !== undefined) {
 			if (typeof entry.reasoning !== "boolean") return { ok: false, error: `reasoning for ${id} must be true or false` };
 			pin.reasoning = entry.reasoning;
+		}
+		if (entry.thinkingLevelMap !== undefined) {
+			const levels = asRecord(entry.thinkingLevelMap);
+			if (!levels) return { ok: false, error: `thinkingLevelMap for ${id} must be a { level: string | null } object` };
+			const thinkingLevelMap: ThinkingLevelMap = {};
+			for (const level of THINKING_LEVELS) {
+				const wire = levels[level];
+				if (wire === undefined) continue;
+				if (!isThinkingWireValue(wire)) {
+					return { ok: false, error: `${level} thinking level for ${id} must be a non-empty string or null` };
+				}
+				thinkingLevelMap[level] = typeof wire === "string" ? wire.trim() : null;
+			}
+			if (Object.keys(thinkingLevelMap).length) pin.thinkingLevelMap = thinkingLevelMap;
 		}
 		Object.defineProperty(out, id, { value: pin, enumerable: true, configurable: true, writable: true });
 	}
