@@ -6,6 +6,7 @@
  */
 
 import { createProvider, type Api, type Model, type Provider } from "@earendil-works/pi-ai";
+import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completions.lazy";
 import { configureProviderSource, piModels } from "../agent/models.ts";
 import { readSettings } from "../store/settings.ts";
@@ -16,10 +17,13 @@ import { customAuthState, customKeyAuthorized } from "./custom-provider-auth.ts"
 import {
 	CUSTOM_MODEL_DEFAULT_CONTEXT_WINDOW,
 	CUSTOM_MODEL_DEFAULT_MAX_TOKENS,
+	THINKING_LEVELS,
 	customProviderUsable,
 	normalizeBaseUrl,
+	sanitizeThinkingLevelMap,
 	type CustomModel,
 	type CustomModelOverride,
+	type ThinkingLevelMap,
 } from "../core/settings.ts";
 
 
@@ -68,6 +72,11 @@ function toPiModel(
 	overrides: Record<string, CustomModelOverride>,
 ): Model<Api> {
 	const pin = overrides[model.id];
+	// A map is a capability statement: it turns those levels on (and `null`
+	// explicitly off). Absent → pi-ai's five base levels; the pin replaces the
+	// endpoint's map whole so an endpoint that declares nothing can be
+	// corrected the same way its budgets can.
+	const thinkingLevelMap = pin?.thinkingLevelMap ?? model.thinkingLevelMap;
 	return {
 		id: model.id,
 		name: model.id,
@@ -76,9 +85,9 @@ function toPiModel(
 		baseUrl,
 		// Pin wins; else detected from the endpoint's metadata (see
 		// detectReasoning). true makes pi-ai offer the standard levels and send
-		// reasoning_effort on the wire; no thinkingLevelMap → the default
-		// off/minimal/low/medium/high set.
+		// reasoning_effort on the wire.
 		reasoning: pin?.reasoning ?? Boolean(model.reasoning),
+		...(thinkingLevelMap ? { thinkingLevelMap } : {}),
 		input: model.image ? ["text", "image"] : ["text"],
 		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
 		contextWindow: pin?.context ?? model.context ?? CUSTOM_MODEL_DEFAULT_CONTEXT_WINDOW,
@@ -220,6 +229,56 @@ function firstPositive(row: Record<string, unknown>, keys: readonly string[]): n
 	return undefined;
 }
 
+/** A level token as a catalog row may spell it ("x-high", "XHIGH",
+ *  "high_effort"): case, separators and an "-effort" suffix are spelling, not a
+ *  new level. Level names ARE the published vocabulary — never a model id or
+ *  name. */
+function levelName(value: unknown): ThinkingLevel | undefined {
+	if (typeof value !== "string") return undefined;
+	const name = value.toLowerCase().replace(/[^a-z]/g, "").replace(/effort$/, "");
+	return THINKING_LEVELS.find((level) => level === name);
+}
+
+/** A list of level tokens (["medium","high","max"], "high,max") → identity
+ *  entries — the provider lists levels without aliases, so each level sends
+ *  its own name. Tokens that are not level names are not level claims. */
+function levelList(value: unknown): ThinkingLevelMap | undefined {
+	const tokens = typeof value === "string" ? value.split(/[\s,|]+/) : Array.isArray(value) ? value : undefined;
+	if (!tokens) return undefined;
+	const map: ThinkingLevelMap = {};
+	for (const token of tokens) {
+		const level = levelName(token);
+		if (level) map[level] = level;
+	}
+	return Object.keys(map).length ? map : undefined;
+}
+
+/** What a /models row declares about thinking levels, normalized to the shape
+ *  pi-ai consumes. Metadata only — no inference from a model id or name.
+ *  First declaration wins, in this order, on the row and then nested under
+ *  `capabilities`/`architecture` (both spellings each, the ecosystem's two):
+ *   - `thinkingLevelMap` / `thinking_level_map`: level → wire alias, or null;
+ *   - `supportedLevels` / `supported_levels` / `thinkingLevels` /
+ *     `thinking_levels`: level tokens;
+ *   - `reasoning_effort` / `reasoning_efforts` /
+ *     `supported_reasoning_efforts`: level tokens.
+ *  Absent or unrecognized → undefined (pi-ai's five base levels). */
+function detectThinkingLevelMap(row: Record<string, unknown>): ThinkingLevelMap | undefined {
+	const sources = [row, isRecord(row.capabilities) ? row.capabilities : {}, isRecord(row.architecture) ? row.architecture : {}];
+	const declared = (keys: readonly string[], read: (value: unknown) => ThinkingLevelMap | undefined) => {
+		for (const source of sources) {
+			for (const key of keys) {
+				if (!(key in source)) continue;
+				const map = read(source[key]);
+				if (map) return map;
+			}
+		}
+		return undefined;
+	};
+	return declared(["thinkingLevelMap", "thinking_level_map"], sanitizeThinkingLevelMap)
+		?? declared(["supportedLevels", "supported_levels", "thinkingLevels", "thinking_levels", "reasoning_effort", "reasoning_efforts", "supported_reasoning_efforts"], levelList);
+}
+
 // Field names seen in the wild for each limit (first present wins).
 const CONTEXT_KEYS = ["max_input_tokens", "context_length", "context_window", "max_context", "n_ctx", "max_seq_len", "max_position_embeddings"] as const;
 const MAX_TOKEN_KEYS = ["max_output_tokens"] as const;
@@ -244,6 +303,8 @@ function extractModels(body: unknown): CustomModel[] | null {
 			const model: CustomModel = { id: row.id };
 			if (detectImage(row)) model.image = true;
 			if (detectReasoning(row)) model.reasoning = true;
+			const thinkingLevelMap = detectThinkingLevelMap(row);
+			if (thinkingLevelMap) model.thinkingLevelMap = thinkingLevelMap;
 			const limit = isRecord(row.limit) ? row.limit : {};
 			const context =
 				firstPositive(row, CONTEXT_KEYS) ??

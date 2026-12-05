@@ -7,6 +7,8 @@ import { z } from "zod";
 import { PATHS } from "../../config.ts";
 import { setModelCatalogOverlay } from "../agent/models.ts";
 import { AUTH_PROVIDER_KEYS } from "../core/auth-keys.ts";
+import { THINKING_LEVELS } from "../core/settings.ts";
+import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import type { ModelCatalogRefreshOutcome } from "../core/contracts/models.ts";
 import { writeFileAtomicSync } from "../store/atomic-write.ts";
 import { providerKeyPresent } from "./keys.ts";
@@ -33,6 +35,11 @@ const rate = z.number().min(0).max(1_000_000);
 const rates = z.object({ input: rate, output: rate, cacheRead: rate, cacheWrite: rate });
 const tokens = z.number().int().positive().max(100_000_000);
 const thinking = z.string().max(32).regex(/^[\w-]*$/).nullable().optional();
+/** The feed's thinking map, keyed by the same seven levels the app stores —
+ *  derived from the level list so a new level cannot drift between them. */
+const thinkingLevelMap = z.object(
+	Object.fromEntries(THINKING_LEVELS.map((level) => [level, thinking])) as Record<ThinkingLevel, typeof thinking>,
+);
 const byteLimit = z.number().int().positive().max(1024 ** 3).optional();
 const imageDimension = z.number().int().positive().max(8192).optional();
 const imageCount = z.number().int().positive().max(10_000).optional();
@@ -44,7 +51,7 @@ const rowSchema = z.object({
 	api: z.string(),
 	baseUrl: z.string(),
 	reasoning: z.boolean(),
-	thinkingLevelMap: z.object({ off: thinking, minimal: thinking, low: thinking, medium: thinking, high: thinking, xhigh: thinking, max: thinking }).optional(),
+	thinkingLevelMap: thinkingLevelMap.optional(),
 	input: z.array(z.enum(["text", "image"])).min(1).max(2).refine((values) => values.includes("text") && new Set(values).size === values.length),
 	inputLimits: z.strictObject({
 		maxRequestBytes: byteLimit,

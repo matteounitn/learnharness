@@ -65,6 +65,7 @@ import {
 	MODEL_SLOTS,
 	QUERY_SESSIONS_TOOL,
 	SEARCH_ENGINES,
+	THINKING_LEVELS,
 	resolveSettings,
 	isFileAccessFolder,
 	type AgentSettings,
@@ -112,8 +113,6 @@ function ModelCatalogRefreshRow() {
 		</Button>
 	</SettingsRow>;
 }
-
-const THINKING_LEVELS: readonly ThinkingLevel[] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 
 /** SegmentInfo as GET /api/settings/prompts returns it. */
 interface SegmentInfo {

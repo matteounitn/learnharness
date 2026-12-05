@@ -25,10 +25,27 @@ Edit each model's pins offline:
 | Context budget | User pin → reported limit → **8192 fallback** |
 | Maximum output | User pin → reported limit → **4096 fallback** |
 | Reasoning support | User declaration → reported support |
+| Thinking levels | User declaration → reported levels → **Pi's base five** |
 
 Positive integer token pins are accepted, including small output limits; blank removes a pin. The editor labels reported, fallback, and pinned values. **These are request/compaction budgets, not commands to resize the backend's context.** Configure the server separately and match its active limits. Reconnecting prunes pins only to the resulting model IDs.
 
-Reasoning support declares a capability; it does not enable execution. The normal Pi effort picker remains available, but **Off may not disable a backend's default thinking**. There is no model-name inference, Ollama preset, thinking-map/compatibility editor, or nonstandard-header editor.
+Reasoning support declares a capability; it does not enable execution. The normal Pi effort picker remains available, but **Off may not disable a backend's default thinking**. There is no model-name inference, Ollama preset, or nonstandard-header editor.
+
+### Thinking levels from the endpoint
+
+A reasoning model always offers Pi's base ladder: `off`, `minimal`, `low`, `medium`, `high`. The extended levels `xhigh` and `max` exist only when something declares them — a server that publishes nothing, or a model whose declaration misses a level, simply does not offer it. A level declared `null` is explicitly unsupported and is removed from the picker; a level omitted from a declaration keeps Pi's default behaviour.
+
+Discovery reads the first declaration it finds on the model row, then on `capabilities`, then on `architecture`, accepting camelCase or snake_case at each step:
+
+| Shape | Meaning |
+| --- | --- |
+| `thinkingLevelMap` / `thinking_level_map` | Level → the wire value to send, or `null` to remove the level |
+| `supportedLevels` / `supported_levels` / `thinkingLevels` / `thinking_levels` | A list of level names, sent as-is |
+| `reasoning_effort` / `reasoning_efforts` / `supported_reasoning_efforts` | A list of level names, sent as-is |
+
+Level lists accept an array or a comma/space/pipe-separated string, case-insensitively, tolerating `-effort` suffixes and underscore or space separators (`"x-high"` and `"XHIGH"` both mean `xhigh`). Tokens that are not one of the seven levels are ignored; a declaration with nothing recognizable is treated as absent. **Nothing is ever inferred from a model ID or name.**
+
+A stored per-model declaration replaces the discovered one **whole** — it is not merged level by level — and an absent declaration emits nothing, leaving Pi's base ladder. It lives at `settings.json.customProvider.overrides[modelId].thinkingLevelMap` (there is no dedicated editor yet; the model pins cover budgets and reasoning support), and every reconnect keeps it. Wire values are sent verbatim as `reasoning_effort`, so a server that expects `high_effort` for its high level is declared as `{ high: "high_effort" }`.
 
 ## Images
 
