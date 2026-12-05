@@ -210,6 +210,13 @@ function detectReasoning(row: Record<string, unknown>): boolean {
 	for (const key of ["reasoning", "supports_reasoning", "thinking"] as const) {
 		if (row[key] === true) return true;
 	}
+	// NeuralWatt nests the flag one level down (`metadata.capabilities.reasoning`);
+	// a catalog that says reasoning there is as explicit as one that says it at
+	// the top, and missing it would leave thinking "off" while the same row
+	// still declares the levels to run it at.
+	const metadata = isRecord(row.metadata) ? row.metadata : undefined;
+	const capabilities = isRecord(metadata?.capabilities) ? metadata.capabilities : undefined;
+	if (capabilities?.reasoning === true) return true;
 	const architecture = isRecord(row.architecture) ? row.architecture : undefined;
 	const candidates = [row.supported_parameters, row.capabilities, row.tags, architecture?.output_modalities];
 	return candidates.some(
@@ -256,7 +263,10 @@ function levelList(value: unknown): ThinkingLevelMap | undefined {
 /** What a /models row declares about thinking levels, normalized to the shape
  *  pi-ai consumes. Metadata only — no inference from a model id or name.
  *  First declaration wins, in this order, on the row and then nested under
- *  `capabilities`/`architecture` (both spellings each, the ecosystem's two):
+ *  `metadata`/`capabilities`/`architecture` (both spellings each, the
+ *  ecosystem's two). `metadata` matters in practice: NeuralWatt publishes the
+ *  whole reasoning block there (`metadata.reasoning.supported_efforts`), and a
+ *  top-level-only scan would silently clamp every pinned level back to `high`.
  *   - `thinkingLevelMap` / `thinking_level_map`: level → wire alias, or null;
  *   - `supportedLevels` / `supported_levels` / `thinkingLevels` /
  *     `thinking_levels`: level tokens;
@@ -264,7 +274,15 @@ function levelList(value: unknown): ThinkingLevelMap | undefined {
  *     `supported_reasoning_efforts`: level tokens.
  *  Absent or unrecognized → undefined (pi-ai's five base levels). */
 function detectThinkingLevelMap(row: Record<string, unknown>): ThinkingLevelMap | undefined {
-	const sources = [row, isRecord(row.capabilities) ? row.capabilities : {}, isRecord(row.architecture) ? row.architecture : {}];
+	const metadata = isRecord(row.metadata) ? row.metadata : undefined;
+	const sources = [
+		row,
+		metadata ?? {},
+		isRecord(metadata?.reasoning) ? metadata.reasoning : {},
+		isRecord(row.capabilities) ? row.capabilities : {},
+		isRecord(metadata?.capabilities) ? metadata.capabilities : {},
+		isRecord(row.architecture) ? row.architecture : {},
+	];
 	const declared = (keys: readonly string[], read: (value: unknown) => ThinkingLevelMap | undefined) => {
 		for (const source of sources) {
 			for (const key of keys) {
@@ -276,7 +294,7 @@ function detectThinkingLevelMap(row: Record<string, unknown>): ThinkingLevelMap 
 		return undefined;
 	};
 	return declared(["thinkingLevelMap", "thinking_level_map"], sanitizeThinkingLevelMap)
-		?? declared(["supportedLevels", "supported_levels", "thinkingLevels", "thinking_levels", "reasoning_effort", "reasoning_efforts", "supported_reasoning_efforts"], levelList);
+		?? declared(["supportedLevels", "supported_levels", "thinkingLevels", "thinking_levels", "reasoning_effort", "reasoning_efforts", "supported_reasoning_efforts", "accepted_efforts", "supported_efforts"], levelList);
 }
 
 // Field names seen in the wild for each limit (first present wins).

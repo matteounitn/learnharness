@@ -612,6 +612,52 @@ describe("discoverModels", () => {
 		assert.equal(byId["deepseek-r1-distill"], false, "name guessing would risk sending reasoning_effort to a server that rejects it");
 	});
 
+	it("reads a catalog that nests its reasoning block under metadata", async () => {
+		// The real NeuralWatt shape: nothing at the top level but max_model_len
+		// and architecture; reasoning, its levels and the effort aliases all live
+		// under metadata. A top-level-only scan left reasoning undefined and the
+		// map absent, so pi-ai clamped every pinned "max" down to "high".
+		stubFetch(() => ({
+			status: 200,
+			body: {
+				data: [
+					{
+						id: "nw-large-flex",
+						max_model_len: 1048560,
+						metadata: {
+							capabilities: { reasoning: true, reasoning_effort: true, vision: true },
+							reasoning: {
+								supported_efforts: ["max", "high", "medium", "low", "none"],
+								accepted_efforts: ["max", "xhigh", "high", "medium", "low", "minimal", "none"],
+								effort_aliases: { xhigh: "max", minimal: "low" },
+							},
+						},
+						architecture: { input_modalities: ["text", "image"] },
+					},
+					{
+						id: "mammoth-1",
+						max_model_len: 1048560,
+						metadata: { capabilities: { reasoning: false }, reasoning: {} },
+					},
+				],
+			},
+		}));
+		const r = await discoverModels("http://h/v1");
+		assert.ok(r.ok);
+		const byId = Object.fromEntries(r.models.map((m) => [m.id, m]));
+		assert.equal(byId["nw-large-flex"]?.reasoning, true, "metadata.capabilities.reasoning is an explicit signal");
+		assert.deepEqual(byId["nw-large-flex"]?.thinkingLevelMap, {
+			high: "high",
+			low: "low",
+			max: "max",
+			medium: "medium",
+			minimal: "minimal",
+			xhigh: "xhigh",
+		});
+		assert.equal(byId["mammoth-1"]?.reasoning, undefined, "no reasoning claim means no reasoning");
+		assert.equal(byId["mammoth-1"]?.thinkingLevelMap, undefined);
+	});
+
 	it("guards the scheme before any fetch", async () => {
 		let called = false;
 		globalThis.fetch = (async () => {
